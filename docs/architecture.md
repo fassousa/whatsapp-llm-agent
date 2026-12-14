@@ -4,47 +4,63 @@
 
 | Component | Responsibility | Failure if missing |
 |---|---|---|
-| `bot.js` | Socket lifecycle, router, handlers, scheduler | nothing works |
-| `lib/text.js` | Command parsing, normalization, URL extraction | wrong command routing |
-| `lib/dedupe.js` | Prevents processing the same message twice after reconnect | duplicate replies and duplicate alerts |
+| `bot.js` | Socket lifecycle, router, handlers, scheduler, queue wiring | nothing works |
+| `lib/authStore.js` | Compact auth store: unique tmp + per-type write queue, corrupt-file quarantine, one-time legacy import | truncated `keys-*.json`, "connected but deaf" |
+| `lib/waVersion.js` | Live WhatsApp Web version discovery (two Baileys helpers diverge) + known-good list + env override | `405` on every connect, no QR offered |
+| `lib/mediaGuard.js` | Video size pre-check, dual quota, serial task queue with priority/cancel/EWMA | OOM on 2 vCPUs; one user monopolizes the VM |
+| `lib/stickerVideo.js` | WebP conversion, quality ladder, duration control | stickers over the size ceiling or cut at the wrong time |
+| `lib/audioSticker.js` | Runtime protobuf patch for the sound-sticker layout | sound stickers impossible on the pinned Baileys |
+| `lib/audioProvedor.js` | Route audio by duration (Gemini vs Groq) | short audio pays Groq's 10 s minimum |
+| `lib/groq.js` | Groq Whisper client (multipart, size limit, timeout) | no external fallback when Gemini is 503 |
+| `lib/geminiUso.js` | Token/second accounting and cost estimate (`!consumo`) | cost is invisible |
+| `lib/autoAudio.js` | Decision + formatting for automatic transcription in configured groups | noisy or missing transcriptions |
+| `lib/twitterMedia.js` | Resolve + download X/Twitter media with 15 MB limit | no `!dl`/`!fig`/`!som` from links |
+| `lib/alerta.js` | In-memory failure counting, burst compaction, alert decision | noisy alerts or none at all |
+| `lib/dedupe.js` | Prevents processing the same message twice after reconnect | duplicate replies |
 | `lib/resets.js` | Domain date math (weekly/fortnightly resets) | wrong countdowns |
-| `lib/authCleanup.js` | Purges stale session material | session bloat, slower pairing |
-| `watchdog.js` | External supervision with heartbeat | silent death goes unnoticed |
+| `lib/codigos.js`, `lib/codigosMulti.js` | Redeem codes: fetch, order (newest first), cache, format | stale or wrong-ordered codes |
+| `lib/participants.js`, `lib/grupoEventos.js` | Welcome/farewell messages | missing greetings |
+| `lib/reconnectPolicy.js` | Backoff and cap per status code | reconnect storms / lost sessions |
+| `lib/probe.js` | Liveness decision (fetchStatus) | silent hangs |
+| `watchdog.js` | External supervision with heartbeat; respects `.precisa_parear` | silent death goes unnoticed |
 | `game_data.json` | Versioned domain data (patch, banners, events) | stale answers |
 
 ## Message flow
 
 ```
 1. Baileys emits messages.upsert
-2. Filter: is it a group? is the group allowed? (ID or name)
-3. Extract: text, media type, quoted message, sender candidates (LID/JID/9th digit)
-4. Parse: prefix "!" required, normalize alias → canonical command
-5. Authorize: public | admin | owner
-6. Handle:
-   a. media → download → convert (sticker/GIF) or send to model (audio/image)
+2. Filter: dedupe, history cutoff, decrypt state, content presence
+3. Auto-transcribe check (configured groups only)
+4. Extract: text, media type, quoted message, sender candidates (LID/JID/9th digit)
+5. Parse: prefix "!" required, normalize alias → canonical command
+6. Authorize: public | admin | owner (sticker/sound/download open in allowed groups)
+7. Handle:
+   a. media → size check → serial queue → convert / download / route by duration
    b. text  → static answer, cached domain data, or formatted report
-7. Reply (quoted when applicable)
-8. Update counters and caches (atomic write)
+8. Reply (quoted when applicable)
+9. Update counters and caches (atomic write; usage file debounced)
 ```
 
-Every step that can fail is wrapped: a handler error logs and returns, it never takes the socket down.
+Every step that can fail is wrapped: a handler error logs and returns, it never takes the socket down. Logic worth testing lives in `lib/`; `bot.js` is glue (linted with `no-undef`).
 
 ## Reconnect state machine
 
 ```
 connected ──disconnect(code)──► classify(code)
                                   │
-        ┌─────────────────────────┼──────────────────────────┐
-        ▼                         ▼                          ▼
-   401 loggedOut            515 restartRequired         428 / 500 / other
-   stop, require pairing     reconnect ~1s              backoff (500: ≥60s)
-        │                         │                          │
-        └─────────────────────────┴──────────────► reconnecting ──► connected
+        ┌─────────────┬───────────┼────────────────┬───────────────────┐
+        ▼             ▼           ▼                ▼                   ▼
+   401 loggedOut  515 restart  428 / 500 / other   405 stale version   attempts > cap
+   archive after  reconnect    backoff (500: ≥60s,  discover live      write .precisa_parear
+   2nd 401; stop  ~1s          30s→30min)           version, reconnect and stop; watchdog
+                                                     with new version   respects it
 ```
 
 State (`attempts`, last status) is persisted in `.reconnect_state.json` so a process restart does not reset the backoff into a hot loop.
 
-## Liveness probe
+The `401` handling is deliberately two-strike: an isolated `401` right after pairing is a race with `515` and does not mean the session died. Only a second `401` within two minutes archives the session and asks for a new QR.
+
+## Liveness probe and silence detector
 
 ```
 every PROBE_INTERVAL_MS (default 120s):
@@ -52,6 +68,9 @@ every PROBE_INTERVAL_MS (default 120s):
     ok        → failures = 0
     timeout   → failures++
     failures ≥ PROBE_MAX_FAILURES (3) → controlled reconnect, failures = 0
+
+  if last messages.upsert > SILENCE_ALERT_MS (default 30 min) while socket open:
+    log [PROBE] "sem mensagens há Xmin ..." (warning only; night hours are quiet)
 ```
 
 The probe never restarts the process — that is the watchdog's job. Separation keeps responsibilities testable.
@@ -60,6 +79,7 @@ The probe never restarts the process — that is the watchdog's job. Separation 
 
 ```
 every 60s:
+  .precisa_parear exists? → do NOT restart, log "escaneie o QR", return
   pm2 describe bot → is it online?
   .heartbeat mtime  → is it fresh (< WATCHDOG_STALE_MS, default 5 min)?
   if not, and last restart > 5 min ago, and not intentionally stopped:
@@ -72,28 +92,40 @@ every 60s:
 
 | File | Content | Why a file |
 |---|---|---|
-| `auth_info*/` | Pairing/session material | required by Baileys, must survive restarts |
+| `auth_info/keys-*.json` | Compact session, pre-key, sender-key, app-state and LID-mapping stores | Baileys state; must survive restarts |
+| `backups/auth_info-*.tar.gz` | Daily backup, 7-day retention | rollback a day instead of re-pairing |
+| `data/gemini_uso.json` | Gemini tokens, Groq seconds per model | `!consumo` survives restarts |
 | `.reconnect_state.json` | attempts, last status | avoid hot-loop after crash |
-| `.heartbeat` | last successful loop timestamp | cheap liveness signal for the watchdog |
-| `codes_cache.json` | seen redeem codes | avoid duplicate alerts |
-| counters | usage stats | survive restarts without a DB |
+| `.precisa_parear` | marker with reason/time | stop reconnecting during a block |
+| `.heartbeat` | last success timestamp | cheap liveness signal for the watchdog |
+| `codes_cache.json`, `data/codigos_multi_cache.json` | redeem codes + discovery dates | ordering by date, no duplicate alerts |
+| `data/metas.json` | curated stat goals per character | `!guia` quality |
 
-All writes are atomic (write temp + rename) so a kill -9 cannot leave a half-written JSON that breaks startup.
+All writes are atomic (write unique temp + rename, serialized per store) so a `kill -9` cannot leave a half-written JSON that breaks startup. Corrupt files are quarantined with a timestamp instead of being silently replaced.
 
 ## Failure modes and mitigations
 
 | Failure | Symptom | Mitigation |
 |---|---|---|
 | Session invalidated | `401` on connect | stop and require re-pairing; never loop |
+| Stale WhatsApp Web version | `405` at handshake, no QR, even with a fresh auth | live version discovery (`fetchLatestWaWebVersion`), fallback list, env override |
+| Auth store corrupted | truncated `keys-sender-key.json`, "connected but deaf" | unique temp + per-type write queue, quarantine, one-time legacy import, daily backups |
+| Deaf after reconnect | socket open, `fetchStatus` OK, zero new messages | disable history sync; silence detector warns; reconnect |
 | Socket half-open | no messages, process alive | probe → controlled reconnect |
+| Reconnect storm | dozens of handshakes in an hour | exponential backoff up to 30 min + cap → `.precisa_parear` |
 | Process wedged | PM2 says online, no heartbeat | watchdog restart |
+| Bad MAC burst | hundreds of log lines, possibly no real failure | in-memory counting per window; alert only on threshold; dedicated `Bad MAC` alert |
 | Duplicate delivery after reconnect | same command answered twice | dedupe by message ID |
-| Model quota exhausted | handler throws | fallback chain + user-facing message |
-| Bad deploy | syntax error in prod | `node --check` + JSON validation before `scp` |
+| Model quota exhausted | handler throws | fallback chain + duration routing + user-facing message |
+| Sound sticker unsupported client | sticker without audio | documented; recipients need an updated client |
+| Bad deploy | syntax error or undefined variable in prod | ESLint `no-undef`, `node --check`, JSON validation; hash gate before restart |
 | Log leak | session keys in logs | redaction before write |
 
 ## Observability
 
-- Every log line has an ISO timestamp and a subsystem tag (`[PROBE]`, `[AGENDADOR]`, `[GEMINI]`).
+- Every log line has an ISO timestamp and a subsystem tag (`[PROBE]`, `[WA]`, `[CONEXÃO]`, `[GEMINI]`, `[GROQ]`, `[AUTO-AUDIO]`, `[FIGURINHA]`, `[AUDIO]`, `[BAIXAR]`).
+- `[WA] Handshake: <version>` shows which WhatsApp Web version was used — the first line to look at when a `405` appears.
+- `[LENTO] comando "x" levou Nms` flags slow commands; `[LATÊNCIA] ping` splits preparation from send.
 - `!status` exposes RAM, CPU, network, uptime and usage counters from inside the chat — the cheapest possible dashboard for a bot whose operator is also a user.
-- Health is observable from three places: PM2, the heartbeat file, and the chat itself. If all three are silent, the watchdog alerts.
+- `!consumo` exposes LLM usage and estimated cost.
+- Health is observable from four places: PM2, the heartbeat file, the chat itself, and the silence/decrypt alerts. If all are silent, the watchdog alerts.
