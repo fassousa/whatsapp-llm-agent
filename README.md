@@ -1,6 +1,6 @@
 # WhatsApp agent with an LLM in the loop — an engineering case study
 
-A production WhatsApp assistant that has been running unattended for months on a single GCP VM, serving a real community: stickers and GIFs (including stickers with sound), media download from X/Twitter, audio transcription and summarization, image description, game utilities, and a daily job that checks for new redeem codes and posts them at 09:00 BRT.
+A production WhatsApp assistant running unattended on a single GCP VM since November 2026, serving a real community: stickers and GIFs (including stickers with sound), media download from X/Twitter, audio transcription and summarization, image description, game utilities, and a daily job that checks for new redeem codes and posts them at 09:00 BRT.
 
 The code is private because it serves real users (phone numbers, group IDs and session material). This repository documents the engineering: the constraints, the architecture, the failure modes and the trade-offs. Excerpts available on request.
 
