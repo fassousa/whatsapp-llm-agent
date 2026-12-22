@@ -14,7 +14,9 @@
 | `lib/groq.js` | Groq Whisper client (multipart, size limit, timeout) | no external fallback when Gemini is 503 |
 | `lib/geminiUso.js` | Token/second accounting and cost estimate (`!consumo`) | cost is invisible |
 | `lib/autoAudio.js` | Decision + formatting for automatic transcription in configured groups | noisy or missing transcriptions |
-| `lib/twitterMedia.js` | Resolve + download X/Twitter media with 15 MB limit | no `!dl`/`!fig`/`!som` from links |
+| `lib/twitterMedia.js` | Resolve + download X/Twitter media with 15 MB limit; shared download helper accepts extra headers (used by TikTok) | no `!dl`/`!fig`/`!som` from X links |
+| `lib/tiktokMedia.js` | Resolve TikTok links (full/short/mobile/embed) via page JSON + page cookies; smaller bitrate variant fallback for the 15 MB limit | no TikTok downloads |
+| `lib/downloadMode.js` | `DOWNLOAD_MODE` enum (`off`/`owner`/`groups`/`all`) and the download/group-gate decision | ad-hoc release or removal of `!dl` |
 | `lib/alerta.js` | In-memory failure counting, burst compaction, alert decision | noisy alerts or none at all |
 | `lib/dedupe.js` | Prevents processing the same message twice after reconnect | duplicate replies |
 | `lib/resets.js` | Domain date math (weekly/fortnightly resets) | wrong countdowns |
@@ -33,7 +35,7 @@
 3. Auto-transcribe check (configured groups only)
 4. Extract: text, media type, quoted message, sender candidates (LID/JID/9th digit)
 5. Parse: prefix "!" required, normalize alias → canonical command
-6. Authorize: public | admin | owner (sticker/sound/download open in allowed groups)
+6. Authorize: public | admin | owner (sticker/sound/download open in allowed groups); `DOWNLOAD_MODE` decides owner-only/all-groups overrides and `off` removes download commands from the parser
 7. Handle:
    a. media → size check → serial queue → convert / download / route by duration
    b. text  → static answer, cached domain data, or formatted report
@@ -118,6 +120,7 @@ All writes are atomic (write unique temp + rename, serialized per store) so a `k
 | Duplicate delivery after reconnect | same command answered twice | dedupe by message ID |
 | Model quota exhausted | handler throws | fallback chain + duration routing + user-facing message |
 | Sound sticker unsupported client | sticker without audio | documented; recipients need an updated client |
+| TikTok page shape changes | `!dl` cannot resolve a TikTok link | parser isolated in `lib/tiktokMedia.js` and fixture-tested; blocked/removed/photo posts get explicit messages; no external downloader dependency |
 | Bad deploy | syntax error or undefined variable in prod | ESLint `no-undef`, `node --check`, JSON validation; hash gate before restart |
 | Log leak | session keys in logs | redaction before write |
 

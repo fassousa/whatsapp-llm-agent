@@ -136,6 +136,18 @@ Short ADRs for the choices that shaped the project. Each one lists the alternati
 
 ---
 
+## ADR-012 — Download access as an enum; TikTok via page JSON and page cookies
+
+**Context.** The download commands (`!dl`, `!download`, `!baixar`, `!video`) were opened group by group, and each new group or restriction meant a code change. The owner also wanted to download from TikTok, which had no supported extractor in the stack.
+
+**Decision.** Replace ad-hoc releases with `DOWNLOAD_MODE` (`off` / `owner` / `groups` / `all`, default `groups`) plus a download-only group allowlist (`DOWNLOAD_GROUPS`). Implement TikTok extraction in `lib/tiktokMedia.js`: follow the link, parse the video page's embedded JSON, extract `playAddr`/`bitrateInfo`, capture the page's own cookies and replay them with `Referer`/browser UA to download; fall back to a smaller bitrate variant when the primary exceeds the 15 MB limit. Photo posts and blocked/removed videos return explicit messages. The existing external-download helper accepts extra headers so TikTok reuses the same size guard and queue.
+
+**Why.** Access control is configuration, not code: `off` removes the commands from the parser, `owner` restricts to the owner anywhere, `groups` keeps the old behaviour, `all` opens every group while DMs remain owner-only. TikTok needed no new dependency or subprocess: the page fetch and cookie replay were enough, and the CDN rejects the media URL without the page's cookies. Adding `yt-dlp` would have brought a second runtime and a binary to patch on a 1 GB VM.
+
+**Consequences.** TikTok depends on the page shape and public availability; when TikTok changes the page, the fixture-tested parser is the one place to fix. `all` increases the groups the socket filter receives, so the filter is explicitly loosened only in `owner`/`all` modes. Keeping the code in a module means the `!dl` handler only chooses a resolver and keeps the same limits, queue and reactions.
+
+---
+
 ## ADR-013 — Stay on the Baileys stable line; upgrade to 7.3.0 and delete deprecated APIs
 
 **Context.** The bot was on `7.0.0-rc14` (July 2026) while Baileys shipped stable 7.0.0 through 7.3.0 in December 2026, including critical libsignal security fixes (7.0.2), deprecations (`useMultiFileAuthState`, `keys.transaction`, unkeyed mutexes) and the native `CB:status` ACK listener that the bot had been faking in `lib/statusAck.js`.
