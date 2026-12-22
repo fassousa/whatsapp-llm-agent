@@ -5,11 +5,11 @@
 | Component | Responsibility | Failure if missing |
 |---|---|---|
 | `bot.js` | Socket lifecycle, router, handlers, scheduler, queue wiring | nothing works |
-| `lib/authStore.js` | Compact auth store: unique tmp + per-type write queue, corrupt-file quarantine, one-time legacy import | truncated `keys-*.json`, "connected but deaf" |
+| `lib/authStore.js` | Compact auth store: unique tmp + per-type write queue, corrupt-file quarantine, one-time legacy import; generic per-type buckets also persist `message-secret` (Baileys 7.2+) | truncated `keys-*.json`, "connected but deaf" |
 | `lib/waVersion.js` | Live WhatsApp Web version discovery (two Baileys helpers diverge) + known-good list + env override | `405` on every connect, no QR offered |
 | `lib/mediaGuard.js` | Video size pre-check, dual quota, serial task queue with priority/cancel/EWMA | OOM on 2 vCPUs; one user monopolizes the VM |
 | `lib/stickerVideo.js` | WebP conversion, quality ladder, duration control | stickers over the size ceiling or cut at the wrong time |
-| `lib/audioSticker.js` | Runtime protobuf patch for the sound-sticker layout | sound stickers impossible on the pinned Baileys |
+| `lib/audioSticker.js` | Runtime protobuf patch for the sound-sticker layout (fields 26/134 still absent from Baileys 7.3.0) | sound stickers impossible on Baileys 7.3.0 |
 | `lib/audioProvedor.js` | Route audio by duration (Gemini vs Groq) | short audio pays Groq's 10 s minimum |
 | `lib/groq.js` | Groq Whisper client (multipart, size limit, timeout) | no external fallback when Gemini is 503 |
 | `lib/geminiUso.js` | Token/second accounting and cost estimate (`!consumo`) | cost is invisible |
@@ -92,7 +92,7 @@ every 60s:
 
 | File | Content | Why a file |
 |---|---|---|
-| `auth_info/keys-*.json` | Compact session, pre-key, sender-key, app-state and LID-mapping stores | Baileys state; must survive restarts |
+| `auth_info/keys-*.json` | Compact session, pre-key, sender-key, app-state, LID-mapping, identity-key and `message-secret` stores (Baileys 7.2+) | Baileys state; must survive restarts |
 | `backups/auth_info-*.tar.gz` | Daily backup, 7-day retention | rollback a day instead of re-pairing |
 | `data/gemini_uso.json` | Gemini tokens, Groq seconds per model | `!consumo` survives restarts |
 | `.reconnect_state.json` | attempts, last status | avoid hot-loop after crash |

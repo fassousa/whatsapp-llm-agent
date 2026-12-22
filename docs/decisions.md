@@ -114,7 +114,7 @@ Short ADRs for the choices that shaped the project. Each one lists the alternati
 
 ## ADR-010 — Runtime protobuf patch for sound stickers
 
-**Context.** WhatsApp shipped sound stickers in beta. The layout needs `StickerMessage.audioMessage` (field 26) and `Message.audioStickerMessage` (field 134), which do not exist in the pinned Baileys release; no newer release was available.
+**Context.** WhatsApp shipped sound stickers in beta. The layout needs `StickerMessage.audioMessage` (field 26) and `Message.audioStickerMessage` (field 134), which do not exist in Baileys 7.3.0 either (the project was on 7.0.0-rc14 when this was written).
 
 **Decision.** Patch the generated protobuf encoder at runtime (idempotent) to append both fields and send via `relayMessage`, with Ogg Opus audio produced by ffmpeg.
 
@@ -133,6 +133,18 @@ Short ADRs for the choices that shaped the project. Each one lists the alternati
 **Why.** Speed (now 7–12 s) and, more importantly, not restarting the session unnecessarily. The hash gate exists because a tar over stdin once truncated mid-stream; refusing to restart on mismatch turns a possible half-deploy into a safe failure.
 
 **Consequences.** A slightly more clever deploy script to maintain, and a one-time verification cost. The previous version stays in the repo as `deploy-v1.sh.bak`.
+
+---
+
+## ADR-013 — Stay on the Baileys stable line; upgrade to 7.3.0 and delete deprecated APIs
+
+**Context.** The bot was on `7.0.0-rc14` (July 2026) while Baileys shipped stable 7.0.0 through 7.3.0 in December 2026, including critical libsignal security fixes (7.0.2), deprecations (`useMultiFileAuthState`, `keys.transaction`, unkeyed mutexes) and the native `CB:status` ACK listener that the bot had been faking in `lib/statusAck.js`.
+
+**Decision.** Move to `7.3.0` (lockfile-pinned), remove `printQRInTerminal`, move helper scripts to the compact auth store, and delete the `CB:status` workaround. Keep the compact custom auth store; it accepts `message-secret` (new in 7.2) without schema changes, and a test covers it. Keep the opt-in `AUTH_STORE=multi` rollback that still uses the deprecated helper; it is not the default. No new feature (voice calls, buttons, SQLite auth) was adopted as part of the upgrade.
+
+**Why.** Staying on an eight-month-old release candidate meant missing security fixes and protocol fixes (resend handling, LID session mapping, message secrets) while carrying a workaround that the library now owns. The public API was preserved across 7.x; the upgrade was mostly dependency validation and deleting obsolete code.
+
+**Consequences.** The reconnect policy was re-checked against 7.2's stream error mapping (401/403/411 remain terminal; a missing code now maps to transient 408). The stable line moves quickly (daily releases), so the lockfile pins the tested version and upgrades are deliberate. `useSqliteAuthState` is now the library's recommended store; migrating is possible later (migration helpers exist), but the compact store carries the atomic-write/quarantine/backup guarantees earned in production.
 
 ---
 

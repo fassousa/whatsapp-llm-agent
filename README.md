@@ -51,6 +51,7 @@ A bot that dies silently is worse than no bot: users assume it works and get no 
 
 - **Atomic writes with a per-type queue.** The original store shared one temp file (`arquivo.tmp`) across concurrent saves; two writers raced, one renamed a half-written file, and `keys-sender-key.json` ended up truncated at 4.7 MB. The bot went "connected but deaf" (hundreds of `Bad MAC` per hour) and every fix was incremental until a clean re-pair was needed. The store now writes to a unique temp file, serializes writes per key type, and **quarantines** any corrupt file (renames it with a timestamp and logs it) instead of silently starting empty.
 - **One-time legacy import.** An earlier store kept 800+ per-key files that were re-imported on every boot, reintroducing stale pre-keys — fuel for `Bad MAC`. A marker file now makes the import run once.
+- **Keep the library current.** The jump from `7.0.0-rc14` to `7.3.0` brought security fixes, the native `message-secret` key type and a built-in `CB:status` ACK that retired a manual workaround. Deprecated calls (`printQRInTerminal`, `useMultiFileAuthState` in helper scripts) were removed in the same pass; the compact store already persisted the new key type.
 - **Daily backups, 7-day retention**, with a documented restore. A day of rollback is the difference between "restore a file" and "re-pair".
 - **Reconnect cap.** Repeated handshakes during a block only make it worse; after `N` consecutive failures the bot writes `.precisa_parear` and stops. The watchdog reads that marker and does not restart.
 
@@ -83,7 +84,7 @@ WhatsApp users send whatever they have. The bot must normalize before it can do 
 
 - **Stickers:** validate the WebP container, inject EXIF metadata (pack name + author), convert images and short videos to a **square center crop** — the earlier transparent padding rendered as black bars on animated WebP. Video is cut at up to 20 s and kept in sync with its audio: the same duration is used to cut the video, cut the audio (Ogg Opus, 48 kHz mono) and fill `audioMessage.seconds`; the sticker and the sound therefore end together.
 - **Size ceiling.** Animated stickers must fit under ~900 KB. A single encode at 20 fps is often too big, so the converter walks a **quality ladder** (fps × libwebp quality), estimates the right rung from the first attempt (no re-encoding the whole ladder), and only shortens the duration if the lightest rung still does not fit. Measured on a real 16.6 s clip: `compression_level 6 → 17 s / 1927 KB`, `level 4 → 10 s / 1940 KB`; the default is now 4 — same size, 40% less CPU.
-- **Stickers with sound (beta WhatsApp feature).** The feature uses two protobuf fields that do not exist in the pinned Baileys release: `StickerMessage.audioMessage` (field 26) and `Message.audioStickerMessage` (field 134). Instead of forking the library, the bot **patches the generated encoder at runtime** to append both fields and sends via `relayMessage`. Recipients on older clients get a normal sticker without audio; a WhatsApp change can break the patch until it is updated. It is E2E-encrypted, so the server cannot reject the layout.
+- **Stickers with sound (beta WhatsApp feature).** The feature uses two protobuf fields that do not exist in Baileys 7.3.0 either: `StickerMessage.audioMessage` (field 26) and `Message.audioStickerMessage` (field 134). Instead of forking the library, the bot **patches the generated encoder at runtime** to append both fields and sends via `relayMessage`. Recipients on older clients get a normal sticker without audio; a WhatsApp change can break the patch until it is updated. It is E2E-encrypted, so the server cannot reject the layout.
 - **X/Twitter media.** fxtwitter/vxtwitter resolve the post, the file is downloaded with a 15 MB ceiling (both `!fig`/`!som` and a dedicated `!dl` command), and the same conversion path handles it.
 - **Audio:** download the voice note, route it by duration, and return text. Short audio goes to Gemini (no minimum), long audio to Groq Whisper (which bills a 10 s minimum per call and has its own free quota) — a routing rule born from reading the price tables, not from guessing. `transcribe` and `summarize` are separate modes; a 4-minute audio summarized is cheaper and more useful than a wall of transcription.
 - **Images:** describe, not classify — the prompt is tuned for "what is in this image, in Portuguese, for a chat context".
@@ -126,7 +127,7 @@ Three things shaped this:
 - **Conditional restart.** Every restart is a new WhatsApp handshake, and a restart storm is how a session gets invalidated. The deploy compares a content hash and prints "Nada mudou: sem restart (sessão do WhatsApp preservada)" when nothing changed.
 - **Integrity gate.** Streaming a tar over stdin once truncated the gzip stream mid-way (all files were extracted, but the tar reported an error). The deploy now verifies the extracted `bot.js` hash against the local one and **refuses to restart** if it differs.
 
-Validation before deploy: **ESLint with `no-undef` as an error**, `node --check` on the entrypoints, a JSON validation of `game_data.json`, and the test suite (285 tests) — all in CI too.
+Validation before deploy: **ESLint with `no-undef` as an error**, `node --check` on the entrypoints, a JSON validation of `game_data.json`, and the test suite (272 tests) — all in CI too.
 
 `no-undef` is not decoration: three separate runtime failures in one week ("`DURACAO_FIGURINHA_S` is not defined", "`duracaoFinalVideo` is not defined", "`sticker` is not defined") came from refactors that moved a declaration or missed a destructuring. Neither `node --check` nor the tests caught them; the code is syntactically valid and only fails at runtime. Lint catches them at commit time. One of the lint warnings also exposed a real bug: the most-used `!fig` branch was not passing user/chat to the queue, so `!fila cancelar` silently did not work there.
 
@@ -142,7 +143,7 @@ Logs are rotated by `pm2-logrotate` (20 MB, 7 files, daily) and every line carri
 
 ## 9. Stack
 
-`Node.js 20 (ESM)` · `Baileys 7.0.0-rc14` · `Gemini (gemini-transcribe-1 + flash chain)` · `Groq Whisper (fallback)` · `ffmpeg (libwebp, libopus)` · `axios` · `pino` · `PM2` · `GCP Compute Engine (e2-micro)` · `bash` tooling · `ESLint` · `node --test` + GitHub Actions CI
+`Node.js 20 (ESM)` · `Baileys 7.3.0` · `Gemini (gemini-transcribe-1 + flash chain)` · `Groq Whisper (fallback)` · `ffmpeg (libwebp, libopus)` · `axios` · `pino` · `PM2` · `GCP Compute Engine (e2-micro)` · `bash` tooling · `ESLint` · `node --test` + GitHub Actions CI
 
 ---
 
